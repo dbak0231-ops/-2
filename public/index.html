@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>상권정보 지도</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #1f2430; display: flex; height: 100vh; }
+  #side { width: 340px; padding: 14px; overflow-y: auto; border-right: 1px solid #e3e6ec; background: #fafbfc; }
+  #map { flex: 1; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  .row { display: flex; gap: 6px; margin-bottom: 8px; }
+  input[type=text] { flex: 1; padding: 8px; border: 1px solid #cfd4dc; border-radius: 6px; font-size: 14px; }
+  button { padding: 8px 12px; border: 0; border-radius: 6px; background: #2f6fed; color: #fff; font-size: 14px; cursor: pointer; }
+  select { padding: 8px; border: 1px solid #cfd4dc; border-radius: 6px; font-size: 14px; }
+  #status { font-size: 13px; color: #5b6472; margin: 8px 0; min-height: 36px; }
+  #status.err { color: #c62828; }
+  .cat { display: block; width: 100%; text-align: left; background: #fff; color: inherit; border: 1px solid #e3e6ec; padding: 7px 9px; margin-bottom: 5px; }
+  .cat.off { opacity: .35; }
+  .cat .top { display: flex; justify-content: space-between; font-size: 13px; }
+  .cat .bar { height: 6px; border-radius: 3px; margin-top: 5px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  .hint { font-size: 12px; color: #7a8393; }
+  @media (max-width: 720px) {
+    body { flex-direction: column-reverse; }
+    #side { width: 100%; height: 45vh; border-right: 0; border-top: 1px solid #e3e6ec; }
+    #map { height: 55vh; flex: none; }
+  }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>🏪 상권정보 지도</h1>
+  <div class="row">
+    <input id="addr" type="text" placeholder="주소 (예: 서울 강남구 테헤란로 152)">
+    <button id="go">검색</button>
+  </div>
+  <div class="row">
+    <select id="radius">
+      <option value="300">반경 300m</option>
+      <option value="500" selected>반경 500m</option>
+      <option value="1000">반경 1km</option>
+      <option value="2000">반경 2km</option>
+    </select>
+    <span class="hint" style="align-self:center">지도를 클릭해도 됩니다</span>
+  </div>
+  <div id="status">주소를 입력하거나 지도를 클릭하세요.</div>
+  <div id="cats"></div>
+</div>
+<div id="map"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const PALETTE = ['#e6194b','#3cb44b','#4363d8','#f58231','#911eb4','#42a5a5','#f032e6','#9a6324','#808000','#000075','#e08ab0'];
+const colorOf = {};
+const map = L.map('map', { preferCanvas: true }).setView([37.5665, 126.9780], 14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+
+let circle, center, dots = L.layerGroup().addTo(map), stores = [], off = new Set();
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function setStatus(msg, err) { const s = $('status'); s.textContent = msg; s.className = err ? 'err' : ''; }
+
+async function search(lat, lng) {
+  const radius = +$('radius').value;
+  if (circle) circle.remove();
+  if (center) center.remove();
+  circle = L.circle([lat, lng], { radius, color: '#2f6fed', weight: 1.5, fillOpacity: 0.05 }).addTo(map);
+  center = L.marker([lat, lng]).addTo(map);
+  map.fitBounds(circle.getBounds());
+  setStatus('가게 정보를 불러오는 중…');
+  try {
+    const r = await fetch(`/api/stores?lat=${lat}&lng=${lng}&radius=${radius}`);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    stores = j.stores; off.clear();
+    setStatus(`총 ${j.total.toLocaleString()}개 중 ${j.returned.toLocaleString()}개 표시` + (j.truncated ? ' (최대 5,000개까지만 불러옴 — 반경을 줄여보세요)' : ''));
+    render();
+  } catch (e) { setStatus('오류: ' + e.message, true); }
+}
+
+function render() {
+  const counts = {};
+  stores.forEach((s) => { counts[s.large] = (counts[s.large] || 0) + 1; });
+  const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  sorted.forEach(([k]) => { if (!colorOf[k]) colorOf[k] = PALETTE[Object.keys(colorOf).length % PALETTE.length]; });
+  const max = sorted.length ? sorted[0][1] : 1;
+
+  $('cats').innerHTML = sorted.map(([k, n]) => `
+    <button class="cat ${off.has(k) ? 'off' : ''}" data-k="${esc(k)}">
+      <div class="top"><span><i class="dot" style="background:${colorOf[k]}"></i>${esc(k)}</span><b>${n.toLocaleString()}</b></div>
+      <div class="bar" style="width:${(n / max) * 100}%;background:${colorOf[k]}"></div>
+    </button>`).join('') + (sorted.length ? '<div class="hint">업종을 누르면 지도에서 켜고 끌 수 있어요.</div>' : '');
+
+  dots.clearLayers();
+  stores.filter((s) => !off.has(s.large)).forEach((s) => {
+    L.circleMarker([s.lat, s.lng], { radius: 5, color: '#fff', weight: 1, fillColor: colorOf[s.large], fillOpacity: 0.9 })
+      .bindPopup(`<b>${esc(s.name)}${s.branch ? ' ' + esc(s.branch) : ''}</b><br>${esc([s.large, s.mid, s.small].filter(Boolean).join(' > '))}<br><small>${esc(s.addr)}</small>`)
+      .addTo(dots);
+  });
+}
+
+$('cats').addEventListener('click', (e) => {
+  const b = e.target.closest('.cat'); if (!b) return;
+  const k = b.dataset.k; off.has(k) ? off.delete(k) : off.add(k); render();
+});
+
+map.on('click', (e) => search(e.latlng.lat, e.latlng.lng));
+
+async function geocode() {
+  const q = $('addr').value.trim(); if (!q) return;
+  setStatus('주소를 찾는 중…');
+  try {
+    const r = await fetch('/api/geocode?q=' + encodeURIComponent(q));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    search(j.lat, j.lng);
+  } catch (e) { setStatus('오류: ' + e.message, true); }
+}
+$('go').onclick = geocode;
+$('addr').addEventListener('keydown', (e) => { if (e.key === 'Enter') geocode(); });
+$('radius').onchange = () => { if (center) { const p = center.getLatLng(); search(p.lat, p.lng); } };
+</script>
+</body>
+</html>
